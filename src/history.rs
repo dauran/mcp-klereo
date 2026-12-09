@@ -5,6 +5,11 @@
 //! and the parameter's name for a parameter, or `null` when it has nothing. Points come
 //! at irregular intervals (about three an hour). With an end-user account the server only
 //! answers for the last seven days.
+//!
+//! A point of a probe carries a flag, `K`: 1 when it was taken with the filtration
+//! running. The probes of the water circuit sit in the plumbing: with the pump stopped
+//! they read the technical room, not the pool. Their `K = 0` points are left out unless
+//! the caller asks for the raw readings.
 
 use serde_json::{Map, Value, json};
 
@@ -143,6 +148,8 @@ pub struct Series {
     pub key: String,
     pub source: Source,
     pub decimals: i32,
+    /// Only keep the points taken while the filtration ran.
+    pub filtering_only: bool,
 }
 
 impl Series {
@@ -161,20 +168,26 @@ impl Series {
 }
 
 /// The series to fetch: the ones asked for, or every probe that reports something.
+///
+/// With `raw`, the probes of the water circuit keep the points taken while the filtration
+/// was stopped.
 pub fn select(
     probes: &[Probe],
     wanted: Option<&[String]>,
     has_setpoint: bool,
+    raw: bool,
 ) -> Result<Vec<Series>, String> {
     let of_probe = |p: &Probe| Series {
         key: p.key.clone(),
         source: Source::Probe(p.index),
         decimals: p.decimals,
+        filtering_only: p.in_water && !raw,
     };
     let setpoint = || Series {
         key: SETPOINT_KEY.to_owned(),
         source: Source::Param(SETPOINT_PARAM),
         decimals: 1,
+        filtering_only: false,
     };
     let available = || {
         let mut keys: Vec<&str> = probes.iter().map(|p| p.key.as_str()).collect();
@@ -255,6 +268,8 @@ pub fn points(response: &Value, series: &Series) -> Vec<(i64, f64)> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+        // A point without the flag is kept: better a doubtful reading than none.
+        .filter(|p| !series.filtering_only || num(p, "K") != Some(0.0))
         .filter_map(|p| {
             let at = num(p, "D")?.round() as i64;
             let value = num(p, "V").filter(|v| *v > -1000.0)?;
@@ -347,6 +362,14 @@ pub fn shape(
     if !summary.is_empty() {
         out.insert("summary".into(), summary.into());
     }
+    let filtered: Vec<&str> = kept
+        .iter()
+        .filter(|(s, _)| s.filtering_only)
+        .map(|(s, _)| s.key.as_str())
+        .collect();
+    if !filtered.is_empty() {
+        out.insert("while_filtering_only".into(), filtered.into());
+    }
     if !no_data.is_empty() {
         out.insert("no_data".into(), no_data.into());
     }
@@ -377,6 +400,7 @@ mod tests {
             decimals,
             value: 0.0,
             age_secs: None,
+            in_water: !key.starts_with("air"),
         }
     }
 
@@ -460,31 +484,31 @@ mod tests {
     #[test]
     fn series_are_chosen_by_key() {
         let probes = pool_probes();
-        let all = select(&probes, None, true).unwrap();
+        let all = select(&probes, None, true, false).unwrap();
         assert_eq!(all.len(), 4, "the set point is only fetched when asked for");
         let wanted = [
             "Water_C".to_owned(),
             SETPOINT_KEY.to_owned(),
             "water_c".to_owned(),
         ];
-        let some = select(&probes, Some(&wanted), true).unwrap();
+        let some = select(&probes, Some(&wanted), true, false).unwrap();
         assert_eq!(some.len(), 2);
         assert_eq!(some[1].source, Source::Param("ConsigneEau"));
-        let err = select(&probes, Some(&["salt".to_owned()]), true).unwrap_err();
+        let err = select(&probes, Some(&["salt".to_owned()]), true, false).unwrap_err();
         assert!(
             err.contains("water_c, ph, redox_mv, air_c, water_setpoint_c"),
             "{err}"
         );
         // No heater: no set point to ask for.
-        assert!(select(&probes, Some(&[SETPOINT_KEY.to_owned()]), false).is_err());
-        assert!(select(&[], None, false).is_err());
+        assert!(select(&probes, Some(&[SETPOINT_KEY.to_owned()]), false, false).is_err());
+        assert!(select(&[], None, false, false).is_err());
     }
 
     #[test]
     fn requests_take_three_probes_each() {
         let probes = pool_probes();
-        let mut series = select(&probes, None, true).unwrap();
-        series.extend(select(&probes, Some(&[SETPOINT_KEY.to_owned()]), true).unwrap());
+        let mut series = select(&probes, None, true, false).unwrap();
+        series.extend(select(&probes, Some(&[SETPOINT_KEY.to_owned()]), true, false).unwrap());
         let fields = requests(&series);
         let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
         assert_eq!(
@@ -515,8 +539,16 @@ mod tests {
             "_P17": null,
             "ConsigneEau": [{"D": 1500, "V": 27}]
         });
-        let series = select(&pool_probes(), None, true).unwrap();
-        assert_eq!(points(&response, &series[0]), [(1000, 24.25), (2000, 24.5)]);
+        let series = select(&pool_probes(), None, true, false).unwrap();
+        // The point taken with the filtration stopped (K = 0) is the plumbing's.
+        assert_eq!(points(&response, &series[0]), [(2000, 24.5)]);
+        let raw = select(&pool_probes(), None, true, true).unwrap();
+        assert!(!raw[0].filtering_only);
+        assert_eq!(points(&response, &raw[0]), [(1000, 24.25), (2000, 24.5)]);
+        // The air probe is not in the water: every point counts.
+        assert!(series[0].filtering_only && !series[3].filtering_only);
+        let air = json!({"_P1": [{"D": 10, "K": 0, "V": 3.5}, {"D": 20, "V": 4}]});
+        assert_eq!(points(&air, &series[3]), [(10, 3.5), (20, 4.0)]);
         assert!(points(&response, &series[1]).is_empty());
         assert!(points(&response, &series[3]).is_empty());
         assert!(points(&Value::Null, &series[0]).is_empty());
@@ -537,7 +569,7 @@ mod tests {
             "ph".to_owned(),
             SETPOINT_KEY.to_owned(),
         ];
-        let series = select(&probes, Some(&wanted), true).unwrap();
+        let series = select(&probes, Some(&wanted), true, false).unwrap();
         let data = vec![
             // Two points in the first hour, none in the second, one in the third.
             vec![
@@ -561,6 +593,7 @@ mod tests {
                     ["2026-12-09 02:00", 25.0, 28.5]
                 ],
                 "summary": {"water_c": {"min": 24.0, "max": 25.0, "avg": 24.5, "points": 3}},
+                "while_filtering_only": ["water_c"],
                 "no_data": ["ph"],
                 "note": "Klereo Connect keeps 7 days of history: the window starts there"
             })
@@ -570,7 +603,7 @@ mod tests {
     #[test]
     fn a_window_without_any_point_has_no_row() {
         let w = resolve(None, None, Some(6), None).unwrap();
-        let series = select(&pool_probes(), None, false).unwrap();
+        let series = select(&pool_probes(), None, false, false).unwrap();
         let data = vec![vec![]; series.len()];
         let out = shape("Pool", &w, ZONE, &series, &data);
         assert_eq!(out["rows"], json!([]));
@@ -588,7 +621,13 @@ mod tests {
             step_secs: 3600,
             clamped: false,
         };
-        let series = select(&pool_probes(), Some(&[SETPOINT_KEY.to_owned()]), true).unwrap();
+        let series = select(
+            &pool_probes(),
+            Some(&[SETPOINT_KEY.to_owned()]),
+            true,
+            false,
+        )
+        .unwrap();
         let out = shape(
             "Pool",
             &window,

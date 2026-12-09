@@ -147,7 +147,8 @@ Fields: `poolID`, `from`, `to` (Unix seconds), then the series: `probeID1`, `pro
 ```
 
 - Probes are keyed `_P<index>`, outputs `_O<index>`, parameters by their name. ✅ 2026-12-09
-- `D` is Unix seconds, `V` the value. `K` is 0 or 1: meaning unknown. Best guess: 1 when the point was taken with the filtration running, which would tell the pool's readings from the plumbing's. 🔍
+- `D` is Unix seconds, `V` the value.
+- `K` is 1 on the points taken **while the filtration runs**, 0 otherwise: over 24 h of a water probe, the `K = 1` points form the plateaus at the pool's temperature and the `K = 0` points the drift towards the technical room's in between. ✅ 2026-12-09. Whether probes outside the water circuit (air) carry a meaningful `K` was not looked at. 🔍
 - Points are irregular: 64 in 24 h, 386 in 7 days for a water probe. ✅ 2026-12-09
 - A container-level probe and a filter-pressure probe that both report a current value answered `null` over 48 h. ✅ 2026-12-09
 - A parameter only has a point when it was written. ✅ 2026-12-09

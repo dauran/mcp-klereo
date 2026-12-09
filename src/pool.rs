@@ -186,6 +186,14 @@ pub struct Probe {
     pub value: f64,
     /// Seconds since that value was taken.
     pub age_secs: Option<i64>,
+    /// Whether it measures the water in the plumbing (temperature, pH, redox, chlorine,
+    /// pressure, flow…): such a probe only reads the pool while the filtration runs.
+    pub in_water: bool,
+}
+
+/// Probe types that sit in the filtration circuit.
+fn in_water(kind: i64) -> bool {
+    matches!(kind, 3 | 4 | 5 | 6 | 8 | 9 | 11 | 14)
 }
 
 /// The probes of a pool that have a value, the ones the regulation uses first.
@@ -217,6 +225,7 @@ pub fn probes(details: &Value) -> Vec<Probe> {
                     decimals: *decimals,
                     value: round(value, *decimals),
                     age_secs: age.filter(|a| *a >= 0),
+                    in_water: in_water(kind),
                 },
             ))
         })
@@ -605,6 +614,8 @@ mod tests {
             .into_iter()
             .map(|p| (p.key, p.index))
             .collect();
+        let wet: Vec<bool> = probes(&response[0]).iter().map(|p| p.in_water).collect();
+        assert_eq!(wet, [true, true, true, false, false]);
         assert_eq!(
             keys,
             [

@@ -125,6 +125,10 @@ pub struct HistoryParams {
     /// days, 180 beyond. At most 400 rows per call.
     #[serde(default)]
     pub step_minutes: Option<u32>,
+    /// When true, keep the readings taken while the filtration was stopped. Default:
+    /// false, because the water probes then read the plumbing, not the pool.
+    #[serde(default)]
+    pub raw: bool,
 }
 
 #[tool_router(router = tools, vis = "pub")]
@@ -152,8 +156,11 @@ impl KlereoServer {
     /// point held. `summary` gives min, max and average per series over the window,
     /// `no_data` the series the server has nothing for. Choose the window with `hours`
     /// (back from now) or with `from`/`to` (local days). Klereo keeps 7 days: older data
-    /// cannot be read. pH and redox readings taken while the filtration is stopped do not
-    /// reflect the pool.
+    /// cannot be read. The probes of the water circuit (temperature, pH, redox, chlorine,
+    /// pressure) sit in the plumbing and only read the pool while the filtration runs:
+    /// the series listed in `while_filtering_only` hold those readings alone, so they are
+    /// empty for the hours the pump was stopped. `raw: true` returns every reading
+    /// instead, plumbing included.
     #[tool(annotations(title = "Pool history", read_only_hint = true, open_world_hint = true))]
     async fn get_history(&self, Parameters(p): Parameters<HistoryParams>) -> ToolResult {
         history(&self.client, &p).await
@@ -296,7 +303,7 @@ pub async fn history(client: &Client, p: &HistoryParams) -> ToolResult {
     let details = pool::details(&response)?;
     let probes = pool::probes(details);
     let has_setpoint = pool::water_setpoint_range(pool.0, details).is_some();
-    let series = history::select(&probes, p.series.as_deref(), has_setpoint)?;
+    let series = history::select(&probes, p.series.as_deref(), has_setpoint, p.raw)?;
 
     let id = pool.id().ok_or("this pool has no id in GetIndex")?;
     let (from, to) = (window.from.to_string(), window.to.to_string());
@@ -584,7 +591,8 @@ mod tests {
         let now = now_unix();
         let (api, client) = fixture(false, |api| {
             api.histo = json!({
-                "_P16": [{"D": now - 3000, "K": 1, "V": 24.5}, {"D": now - 900, "K": 1, "V": 24.75}],
+                "_P16": [{"D": now - 3000, "K": 1, "V": 24.5}, {"D": now - 900, "K": 1, "V": 24.75},
+                         {"D": now - 300, "K": 0, "V": 19.0}],
                 "_P17": null,
                 "ConsigneEau": [{"D": now - 5 * 3600, "V": 27}]
             });
@@ -601,6 +609,7 @@ mod tests {
         );
         assert_eq!(out["no_data"], json!(["ph"]));
         assert_eq!(out["summary"]["water_c"]["points"], 2);
+        assert_eq!(out["while_filtering_only"], json!(["water_c"]));
         assert_eq!(out["summary"]["water_c"]["max"], 24.8);
         assert!(!out["rows"].as_array().unwrap().is_empty());
 

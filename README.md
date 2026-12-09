@@ -38,7 +38,7 @@ Outputs are compact JSON without internal ids. Example:
 
 - Klereo's servers refresh a pool's data about **every 10 minutes**. Asking more often returns the same values; `data_age_min` says how old they are.
 - **History is 7 days deep**, not more. To keep a season of water temperatures, something has to read it at least once a week and keep it elsewhere; this server does not.
-- The probes sit in the plumbing: pH, redox and even the **water temperature** only reflect the pool while the filtration runs. In the history, the water temperature drifts towards the technical room's once the pump stops. `get_status` reports the value the regulation keeps, taken while filtering.
+- The probes sit in the plumbing: pH, redox and even the **water temperature** only reflect the pool while the filtration runs; once the pump stops, they drift towards the technical room's. `get_status` reports the value the regulation keeps, and `get_history` only keeps the readings taken while filtering (Klereo flags them), unless asked for `raw`.
 - The address, coordinates, serial number and PIN that Klereo Connect returns with a pool never leave the server.
 
 ## Why it's light
@@ -184,7 +184,7 @@ The tests run the sign-in, the session handling and every tool against an in-pro
 - [x] Control of the outputs and of the water set point behind `KLEREO_ALLOW_WRITE`, with `dry_run` by default, the command followed and a read-back.
 - [x] Claude Desktop extension (`.mcpb`).
 - [x] Confirm the server's sign-in on a real account and record it in the API notes.
-- [ ] Tell the pool's readings from the plumbing's in the history (the `K` flag of a point, or the filtration's run times).
+- [x] Tell the pool's readings from the plumbing's in the history.
 - [ ] Confirm a write on a real pool (the light first).
 - [ ] History of pH, redox and of the outputs once a pool is out of wintering.
 - [ ] Alerts in clear, time slots.
