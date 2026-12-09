@@ -13,6 +13,9 @@
 //!
 //! With `KLEREO_LOGIN` + `KLEREO_PASSWORD` set, nothing is stored: the credentials come
 //! from the environment and the token stays in memory.
+//!
+//! A host that embeds the library (an app) has no `/usr/bin/security`: it gives its own
+//! [`SecretStore`], and the same two items are kept there in the same form.
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -94,6 +97,21 @@ fn decode_token(text: &str) -> Option<String> {
         .filter(|t| !t.is_empty())
 }
 
+/// A secret store brought by the host that embeds the library, e.g. an app's own keychain
+/// items. It keeps two small named values (`login` and `session`) between two runs.
+///
+/// The values are opaque ASCII (`[A-Za-z0-9._-]`). Both are secrets: the first is enough to
+/// sign in, the second is a session token. Keep them where a password would be kept, and
+/// out of logs and error messages.
+pub trait SecretStore: Send + Sync {
+    /// The value of `item`, `Ok(None)` when there is none.
+    fn read(&self, item: &str) -> Result<Option<String>, String>;
+    /// Create or replace `item`.
+    fn write(&self, item: &str, value: &str) -> Result<(), String>;
+    /// Remove `item`. Returns whether there was one.
+    fn delete(&self, item: &str) -> Result<bool, String>;
+}
+
 /// What a `Store::Memory` holds. Shared (`Arc`) so that tests can stand for two processes
 /// reading and writing the same keychain.
 #[derive(Default)]
@@ -108,6 +126,8 @@ pub enum Store {
     Keychain { service: String },
     /// Credentials from the environment, token for the life of the process.
     Memory(Arc<Mutex<Mem>>),
+    /// The embedding host's own secret store: survives restarts.
+    Host(Arc<dyn SecretStore>),
 }
 
 impl Store {
@@ -143,9 +163,14 @@ impl Store {
         })))
     }
 
+    /// A store kept by the host that embeds the library.
+    pub fn host(store: Arc<dyn SecretStore>) -> Self {
+        Store::Host(store)
+    }
+
     /// Whether what is saved here outlives the process.
     pub fn persistent(&self) -> bool {
-        matches!(self, Store::Keychain { .. })
+        matches!(self, Store::Keychain { .. } | Store::Host(_))
     }
 
     pub fn credentials(&self) -> Result<Credentials, String> {
@@ -165,6 +190,14 @@ impl Store {
                 .credentials
                 .clone()
                 .ok_or_else(|| "no credentials".to_owned()),
+            Store::Host(host) => {
+                let raw = host
+                    .read(ACCOUNT_LOGIN)?
+                    .ok_or("no Klereo Connect account is stored: sign in first")?;
+                Credentials::decode(&raw).ok_or_else(|| {
+                    "the stored Klereo Connect account is not readable: sign in again".to_owned()
+                })
+            }
         }
     }
 
@@ -183,6 +216,14 @@ impl Store {
                 lock(mem).credentials = Some(credentials.clone());
                 Ok(())
             }
+            Store::Host(host) => {
+                host.write(ACCOUNT_LOGIN, &credentials.encode())?;
+                if self.credentials().as_ref() == Ok(credentials) {
+                    Ok(())
+                } else {
+                    Err("the store does not hold the credentials that were just written".into())
+                }
+            }
         }
     }
 
@@ -193,6 +234,9 @@ impl Store {
                 Ok(keychain_read(service, ACCOUNT_SESSION)?.and_then(|raw| decode_token(&raw)))
             }
             Store::Memory(mem) => Ok(lock(mem).token.clone()),
+            Store::Host(host) => Ok(host
+                .read(ACCOUNT_SESSION)?
+                .and_then(|raw| decode_token(&raw))),
         }
     }
 
@@ -205,6 +249,7 @@ impl Store {
                 lock(mem).token = Some(token.to_owned());
                 Ok(())
             }
+            Store::Host(host) => host.write(ACCOUNT_SESSION, &encode_token(token)),
         }
     }
 
@@ -216,6 +261,7 @@ impl Store {
                 lock(mem).token = None;
                 Ok(())
             }
+            Store::Host(host) => host.delete(ACCOUNT_SESSION).map(|_| ()),
         }
     }
 
@@ -232,6 +278,11 @@ impl Store {
                 let had = mem.credentials.is_some() || mem.token.is_some();
                 *mem = Mem::default();
                 Ok(had)
+            }
+            Store::Host(host) => {
+                let a = host.delete(ACCOUNT_LOGIN)?;
+                let b = host.delete(ACCOUNT_SESSION)?;
+                Ok(a || b)
             }
         }
     }
@@ -412,6 +463,52 @@ mod tests {
     fn debug_is_silent() {
         let dbg = format!("{:?}", Credentials::new("jane", "hunter2"));
         assert!(!dbg.contains("jane") && !dbg.contains(&sha1_hex(b"hunter2")));
+    }
+
+    /// A host store as an app would give: named values in a map.
+    #[derive(Default)]
+    struct MapStore(Mutex<std::collections::BTreeMap<String, String>>);
+
+    impl SecretStore for MapStore {
+        fn read(&self, item: &str) -> Result<Option<String>, String> {
+            Ok(self.0.lock().unwrap().get(item).cloned())
+        }
+        fn write(&self, item: &str, value: &str) -> Result<(), String> {
+            self.0
+                .lock()
+                .unwrap()
+                .insert(item.to_owned(), value.to_owned());
+            Ok(())
+        }
+        fn delete(&self, item: &str) -> Result<bool, String> {
+            Ok(self.0.lock().unwrap().remove(item).is_some())
+        }
+    }
+
+    #[test]
+    fn host_store_keeps_both_items_in_the_keychain_form() {
+        let map = Arc::new(MapStore::default());
+        let store = Store::host(map.clone());
+        assert!(store.persistent());
+        assert!(store.credentials().unwrap_err().contains("sign in first"));
+        assert_eq!(store.token(), Ok(None));
+
+        let creds = Credentials::new("jane", "hunter2");
+        store.save_credentials(&creds).unwrap();
+        store.save_token("a.b.c").unwrap();
+        // Another process with the same host store finds both.
+        let other = Store::host(map.clone());
+        assert_eq!(other.credentials(), Ok(creds));
+        assert_eq!(other.token().unwrap().as_deref(), Some("a.b.c"));
+        // What the host is given never holds the clear password and is plain ASCII.
+        for value in map.0.lock().unwrap().values() {
+            assert!(safe(value) && !value.contains("hunter2"), "{value}");
+        }
+
+        store.forget_token().unwrap();
+        assert_eq!(other.token(), Ok(None));
+        assert_eq!(store.clear(), Ok(true));
+        assert_eq!(store.clear(), Ok(false));
     }
 
     #[test]

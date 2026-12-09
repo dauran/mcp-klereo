@@ -567,6 +567,32 @@ fn minutes(secs: i64) -> i64 {
     (secs + 30) / 60
 }
 
+/// Replace every `{pool}` / `{pool:Name}` of `text` with the pool's id.
+pub fn fill_pool(text: &str, pools: &[Pool<'_>]) -> Result<String, String> {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("{pool") {
+        let end = start
+            + rest[start..]
+                .find('}')
+                .ok_or_else(|| format!("'{text}': unclosed {{pool…}}"))?;
+        let name = match &rest[start + "{pool".len()..end] {
+            "" => None,
+            named => Some(
+                named
+                    .strip_prefix(':')
+                    .ok_or_else(|| format!("'{text}': expected {{pool}} or {{pool:Name}}"))?,
+            ),
+        };
+        let pool = pick(pools, name)?;
+        out.push_str(&rest[..start]);
+        out.push_str(&pool.id().ok_or("this pool has no id in GetIndex")?);
+        rest = &rest[end + 1..];
+    }
+    out.push_str(rest);
+    Ok(out)
+}
+
 #[cfg(test)]
 pub mod fixtures {
     //! A made-up account: one pool with a salt chlorinator, a pH pump and a heater. The
@@ -823,5 +849,30 @@ mod tests {
         assert_eq!(num(&v, "c"), None);
         assert_eq!(num(&v, "d"), None);
         assert_eq!(num(&v, "e"), None);
+    }
+
+    #[test]
+    fn fills_pool_placeholders() {
+        let mut index = fixtures::index();
+        let pools = super::pools(&index);
+        assert_eq!(fill_pool("poolID={pool}", &pools).unwrap(), "poolID=4242");
+        assert_eq!(
+            fill_pool("poolID={pool:pool}", &pools).unwrap(),
+            "poolID=4242"
+        );
+        assert_eq!(fill_pool("lang=fr", &pools).unwrap(), "lang=fr");
+        assert!(
+            fill_pool("{pool:Spa}", &pools)
+                .unwrap_err()
+                .contains("'Spa'")
+        );
+        assert!(fill_pool("{poolX}", &pools).is_err());
+        assert!(fill_pool("{pool", &pools).is_err());
+        // Several pools: `{pool}` alone is ambiguous.
+        let spa = serde_json::json!({"idSystem": 4343, "poolNickname": "Spa"});
+        index.as_array_mut().unwrap().push(spa);
+        let pools = super::pools(&index);
+        assert!(fill_pool("{pool}", &pools).unwrap_err().contains("several"));
+        assert_eq!(fill_pool("{pool:Spa}", &pools).unwrap(), "4343");
     }
 }
