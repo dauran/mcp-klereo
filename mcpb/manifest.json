@@ -1,0 +1,48 @@
+{
+  "$schema": "https://raw.githubusercontent.com/modelcontextprotocol/mcpb/main/schemas/mcpb-manifest-latest.schema.json",
+  "manifest_version": "0.3",
+  "name": "mcp-klereo",
+  "display_name": "Klereo",
+  "version": "0.1.0",
+  "description": "Swimming pools on Klereo Connect: water readings, equipment state and 7-day history.",
+  "long_description": "Local MCP server for Klereo Connect (the backend of connect.klereo.fr), for pools driven by a Klereo automation box. Reads the current readings (water and air temperature, pH, redox or chlorine, filter pressure), the set points, the regulation mode and what each output is doing, and the history of the readings over the last 7 days. Can also switch the filtration, heating, light and auxiliary outputs and change the water set point when control is enabled (off by default, dry run first); it never drives the dosing pumps. It signs in with the account stored in the macOS keychain by `mcp-klereo --login`: see the README.",
+  "author": {
+    "name": "Arnaud Jeulin",
+    "email": "arnaud@dauran.com",
+    "url": "https://github.com/dauran"
+  },
+  "homepage": "https://github.com/dauran/mcp-klereo",
+  "documentation": "https://github.com/dauran/mcp-klereo#readme",
+  "support": "https://github.com/dauran/mcp-klereo/issues",
+  "license": "MIT",
+  "keywords": ["klereo", "pool", "swimming-pool", "water", "home-automation"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/mcp-klereo",
+    "mcp_config": {
+      "command": "${__dirname}/server/mcp-klereo",
+      "args": [],
+      "env": {
+        "KLEREO_ALLOW_WRITE": "${user_config.allow_write}"
+      }
+    }
+  },
+  "tools": [
+    { "name": "get_status", "description": "Current state of each pool: readings, set points, regulation mode, what each output is doing" },
+    { "name": "get_history", "description": "Readings over time (last 7 days), in rows of 10 minutes to a day" },
+    { "name": "set_output", "description": "Set the filtration, heating, light or an auxiliary to off, on, schedule or regulation (only when control is enabled)" },
+    { "name": "set_water_setpoint", "description": "Change the water temperature the heating aims at (only when control is enabled)" }
+  ],
+  "compatibility": {
+    "platforms": ["darwin"]
+  },
+  "user_config": {
+    "allow_write": {
+      "type": "boolean",
+      "title": "Enable control tools",
+      "description": "Expose set_output and set_water_setpoint. They default to a dry run, but can change what the pool equipment does.",
+      "default": false,
+      "required": false
+    }
+  }
+}
