@@ -7,7 +7,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::util::round;
+use crate::util::{b64_decode, round};
 
 /// Probe types (`TYPE_CAPTEUR_*` in the web app): the key a reading goes under, and how
 /// many decimals it is worth.
@@ -288,6 +288,79 @@ pub fn outputs(details: &Value) -> Vec<Output> {
         .collect()
 }
 
+/// A daily schedule: 96 slots of a quarter of an hour, from midnight.
+pub type Slots = [bool; 96];
+
+/// The plan holding an output's time slots (`PLAN_*` in the web app), for the outputs
+/// whose plan was checked against a real pool: the light and the filtration.
+pub fn plan_of(output: i64) -> Option<i64> {
+    match output {
+        0 => Some(0),
+        OUT_FILTRATION => Some(1),
+        _ => None,
+    }
+}
+
+/// A variable-speed pump: its plan holds a speed per slot, in another format.
+pub fn variable_speed_pump(details: &Value) -> bool {
+    int(details, "PumpMaxSpeed").unwrap_or(1) > 1
+}
+
+/// The time slots of plan `plan`: 12 bytes, slot `i` being bit `i % 8` (least significant
+/// first) of byte `i / 8`. `None` when the pool has no such plan or in another format.
+pub fn slots(details: &Value, plan: i64) -> Option<Slots> {
+    let entry = details
+        .get("plans")?
+        .as_array()?
+        .iter()
+        .find(|p| int(p, "index") == Some(plan))?;
+    let bytes: Vec<u8> = match entry.get("plan64").and_then(Value::as_str) {
+        Some(encoded) => b64_decode(encoded)?,
+        // Older answers: the bytes as the characters of a string.
+        None => entry
+            .get("plan")?
+            .as_str()?
+            .chars()
+            .map(|c| u8::try_from(u32::from(c)).ok())
+            .collect::<Option<Vec<u8>>>()?,
+    };
+    if bytes.len() != 12 {
+        return None;
+    }
+    let mut slots = [false; 96];
+    for (i, slot) in slots.iter_mut().enumerate() {
+        *slot = bytes[i / 8] >> (i % 8) & 1 == 1;
+    }
+    Some(slots)
+}
+
+/// `["09:00-12:00", …]`: the runs of slots that are on.
+pub fn ranges(slots: &Slots) -> Vec<String> {
+    let stamp = |slot: usize| format!("{:02}:{:02}", slot / 4, slot % 4 * 15);
+    let mut out = Vec::new();
+    let mut start = None;
+    // One step past the end closes a run that reaches midnight.
+    for (i, on) in slots.iter().copied().chain([false]).enumerate() {
+        match (on, start) {
+            (true, None) => start = Some(i),
+            (false, Some(from)) => {
+                out.push(format!("{}-{}", stamp(from), stamp(i)));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The time slots of an output, when this server can read them.
+pub fn schedule(details: &Value, output: i64) -> Option<Slots> {
+    if output == OUT_FILTRATION && variable_speed_pump(details) {
+        return None;
+    }
+    slots(details, plan_of(output)?)
+}
+
 /// Outputs that dose chemicals into the water: never written by this server.
 pub fn doses_chemicals(index: i64) -> bool {
     matches!(index, 2 | 3 | 8 | 15)
@@ -476,6 +549,9 @@ pub fn shape(entry: &Value, details: &Value) -> Value {
             if let Some(secs) = num(params, today).filter(|s| *s >= 0.0) {
                 o.insert("ran_today_h".into(), round(secs / 3600.0, 2).into());
             }
+            if let Some(slots) = schedule(details, output.index) {
+                o.insert("schedule".into(), ranges(&slots).into());
+            }
             Value::Object(o)
         })
         .collect();
@@ -553,7 +629,11 @@ pub mod fixtures {
                 out(5, 1, 0), out(15, 3, 0)
             ],
             "PumpMaxSpeed": 1,
-            "plans": [],
+            "plans": [
+                {"index": 0, "plan": "", "updateTime": 400, "plan64": "AAAAAAAAAAAAAP8A"},
+                {"index": 1, "plan": "", "updateTime": 400, "plan64": "AAAAAPD/AAAAAAAA"},
+                {"index": 255, "plan": "", "updateTime": 400, "plan64": "AAAAAAAAAAAAAAAA"}
+            ],
             "register": {"pin": "0000-0000", "proID": 1},
             "Address": {"street": "1 rue de l'Exemple", "zipcode": "00000", "city": "Exempleville",
                         "latitude": 48.0, "longitude": 2.0},
@@ -582,8 +662,9 @@ mod tests {
                 "setpoints": {"water_c": 27.0, "ph": 7.2, "redox_mv": 650.0},
                 "limits": {"water_setpoint_c": [0.0, 40.0], "step_c": 0.5},
                 "outputs": [
-                    {"output": "light", "on": false, "mode": "off"},
-                    {"output": "filtration", "on": true, "mode": "regulation", "ran_today_h": 2.5},
+                    {"output": "light", "on": false, "mode": "off", "schedule": ["20:00-22:00"]},
+                    {"output": "filtration", "on": true, "mode": "regulation", "ran_today_h": 2.5,
+                     "schedule": ["09:00-12:00"]},
                     {"output": "ph_corrector", "on": false, "mode": "regulation", "ran_today_h": 0.05},
                     {"output": "disinfectant", "on": true, "mode": "regulation", "ran_today_h": 1.5},
                     {"output": "heating", "on": false, "mode": "regulation", "ran_today_h": 0.0},
@@ -699,6 +780,39 @@ mod tests {
         };
         assert_eq!(on.mode_name(), "on");
         assert!(doses_chemicals(2) && doses_chemicals(15) && !doses_chemicals(1));
+    }
+
+    #[test]
+    fn plans_are_decoded_into_ranges() {
+        let mut response = fixtures::details();
+        let filtration = slots(&response[0], 1).unwrap();
+        assert_eq!(filtration.iter().filter(|s| **s).count(), 12);
+        assert!(filtration[36] && filtration[47] && !filtration[35] && !filtration[48]);
+        assert_eq!(ranges(&filtration), ["09:00-12:00"]);
+        assert_eq!(ranges(&schedule(&response[0], 0).unwrap()), ["20:00-22:00"]);
+        assert_eq!(
+            ranges(&slots(&response[0], 255).unwrap()),
+            Vec::<String>::new()
+        );
+        assert!(slots(&response[0], 7).is_none());
+        // Several runs, one of them ending at midnight.
+        let mut some = [false; 96];
+        for i in [4, 5, 6, 7, 40, 94, 95] {
+            some[i] = true;
+        }
+        assert_eq!(ranges(&some), ["01:00-02:00", "10:00-10:15", "23:30-24:00"]);
+        // The bytes as characters, when there is no base64.
+        response[0]["plans"][1] = json!({"index": 1, "plan": "\u{0}\u{0}\u{0}\u{0}\u{f0}\u{ff}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}"});
+        assert_eq!(ranges(&slots(&response[0], 1).unwrap()), ["09:00-12:00"]);
+        // Another format (a variable-speed pump's 36 bytes) is not guessed at.
+        response[0]["plans"][1] =
+            json!({"index": 1, "plan64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"});
+        assert!(slots(&response[0], 1).is_none());
+        let mut response = fixtures::details();
+        response[0]["PumpMaxSpeed"] = json!(3);
+        assert!(schedule(&response[0], OUT_FILTRATION).is_none());
+        assert!(schedule(&response[0], 0).is_some());
+        assert!(schedule(&response[0], 5).is_none());
     }
 
     #[test]

@@ -5,7 +5,7 @@
   "display_name": "Klereo",
   "version": "0.1.0",
   "description": "Swimming pools on Klereo Connect: water readings, equipment state and 7-day history.",
-  "long_description": "Local MCP server for Klereo Connect (the backend of connect.klereo.fr), for pools driven by a Klereo automation box. Reads the current readings (water and air temperature, pH, redox or chlorine, filter pressure), the set points, the regulation mode and what each output is doing, and the history of the readings over the last 7 days. Can also switch the filtration, heating, light and auxiliary outputs and change the water set point when control is enabled (off by default, dry run first); it never drives the dosing pumps. It signs in with the account stored in the macOS keychain by `mcp-klereo --login`: see the README.",
+  "long_description": "Local MCP server for Klereo Connect (the backend of connect.klereo.fr), for pools driven by a Klereo automation box. Reads the current readings (water and air temperature, pH, redox or chlorine, filter pressure), the set points, the regulation mode and what each output is doing, and the history of the readings over the last 7 days. Can also switch the filtration, heating, light and auxiliary outputs, set the time slots of the filtration and of the light, and change the water set point when control is enabled (off by default, dry run first); it never drives the dosing pumps. It signs in with the account stored in the macOS keychain by `mcp-klereo --login`: see the README.",
   "author": {
     "name": "Arnaud Jeulin",
     "email": "arnaud@dauran.com",
@@ -31,6 +31,7 @@
     { "name": "get_status", "description": "Current state of each pool: readings, set points, regulation mode, what each output is doing" },
     { "name": "get_history", "description": "Readings over time (last 7 days), in rows of 10 minutes to a day" },
     { "name": "set_output", "description": "Set the filtration, heating, light or an auxiliary to off, on, schedule or regulation (only when control is enabled)" },
+    { "name": "set_schedule", "description": "Replace the daily time slots of the filtration or of the light (only when control is enabled)" },
     { "name": "set_water_setpoint", "description": "Change the water temperature the heating aims at (only when control is enabled)" }
   ],
   "compatibility": {
@@ -40,7 +41,7 @@
     "allow_write": {
       "type": "boolean",
       "title": "Enable control tools",
-      "description": "Expose set_output and set_water_setpoint. They default to a dry run, but can change what the pool equipment does.",
+      "description": "Expose set_output, set_schedule and set_water_setpoint. They default to a dry run, but can change what the pool equipment does.",
       "default": false,
       "required": false
     }

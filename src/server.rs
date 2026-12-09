@@ -29,7 +29,8 @@ gives the readings over time. Klereo's servers refresh a pool's data about every
 (`data_age_min` says how old it is): calling again sooner returns the same values. History \
 only goes back 7 days. pH and redox are only meaningful while the filtration runs; in \
 wintering mode the water treatment is stopped. Temperatures are in °C, times are local. \
-Control tools (set_output, set_water_setpoint), when the user enabled them, act on real \
+Control tools (set_output, set_schedule, set_water_setpoint), when the user enabled them, \
+act on real \
 pool equipment: they default to dry_run=true, so show the user what would change and ask \
 before calling again with dry_run=false. If \
 a tool reports an authentication error, tell the user to run `mcp-klereo --login` in a \
@@ -72,6 +73,24 @@ pub struct SetOutputParams {
     /// off / on: forced until changed again. schedule: the time slots set in Klereo
     /// Connect. regulation: left to the box (filtration and heating only).
     pub mode: OutputMode,
+    /// When true (default), check the change and return what it would do without sending
+    /// anything.
+    #[serde(default = "yes")]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetScheduleParams {
+    /// Name of the pool. Optional when the account has only one.
+    #[serde(default)]
+    pub pool: Option<String>,
+    /// `filtration` or `light`.
+    pub output: String,
+    /// The whole daily schedule, as get_status shows it: time slots "HH:MM-HH:MM" on
+    /// quarters of an hour, e.g. ["01:00-02:00", "09:00-12:00"]. It replaces every slot
+    /// the output has: to add one, send the current ones with it.
+    pub slots: Vec<String>,
     /// When true (default), check the change and return what it would do without sending
     /// anything.
     #[serde(default = "yes")]
@@ -141,7 +160,8 @@ impl KlereoServer {
     /// `treatment`, `ph_correction` and `heater` say how the pool is equipped,
     /// `frost_protection` whether the filtration starts by itself when it freezes.
     /// `outputs` lists what the box drives: `on` now or not, `mode` (off / on when set by
-    /// hand, schedule, timer, regulation…) and `ran_today_h`. `alerts` counts the alerts
+    /// hand, schedule, timer, regulation…), `ran_today_h` and, for the filtration and the
+    /// light, `schedule`: their daily time slots, which act while the mode is schedule. `alerts` counts the alerts
     /// Klereo raises on the pool. `data_age_min` is the age of all this on Klereo's
     /// servers, `box_last_seen_min` when the box last reached them.
     #[tool(annotations(title = "Pool status", read_only_hint = true, open_world_hint = true))]
@@ -197,6 +217,26 @@ impl KlereoServer {
         set_output(&self.client, &p).await
     }
 
+    /// Replace the daily time slots of the filtration or of the light: the same slots
+    /// every day, on quarters of an hour. `slots` is the whole schedule (get_status shows
+    /// the current one as `schedule`): to add or remove a slot, send the full list as it
+    /// should be. The slots only act while the output's mode is `schedule` (set_output).
+    /// Not for a variable-speed pump. dry_run defaults to true and returns `would_change`
+    /// (`from` and `to`) and `current` without touching the pool; with dry_run=false the
+    /// command is sent, followed until the box has executed it, and read back
+    /// (`command`, `applied`, `before`, `after`). The filtration's run time decides how
+    /// well the water is treated: get the user's agreement on the dry run first.
+    #[tool(annotations(
+        title = "Set an output's time slots",
+        read_only_hint = false,
+        destructive_hint = true,
+        idempotent_hint = true,
+        open_world_hint = true
+    ))]
+    async fn set_schedule(&self, Parameters(p): Parameters<SetScheduleParams>) -> ToolResult {
+        set_schedule(&self.client, &p).await
+    }
+
     /// Change the water temperature the heating aims at, in °C. Only for a pool whose
     /// heater takes a set point; the value must be within the `limits` of get_status, in
     /// steps of 0.5. It only acts while the heating output is on regulation. dry_run
@@ -242,9 +282,11 @@ pub async fn run(client: &Client, name: &str, arguments: &str) -> ToolResult {
         }
         "get_history" => history(client, &parse(arguments)?).await,
         "set_output" => set_output(client, &parse(arguments)?).await,
+        "set_schedule" => set_schedule(client, &parse(arguments)?).await,
         "set_water_setpoint" => set_water_setpoint(client, &parse(arguments)?).await,
         other => Err(format!(
-            "unknown tool '{other}' (get_status, get_history, set_output, set_water_setpoint)"
+            "unknown tool '{other}' (get_status, get_history, set_output, set_schedule, \
+             set_water_setpoint)"
         )),
     }
 }
@@ -328,6 +370,14 @@ pub async fn history(client: &Client, p: &HistoryParams) -> ToolResult {
 pub async fn set_output(client: &Client, p: &SetOutputParams) -> ToolResult {
     apply(client, p.pool.as_deref(), p.dry_run, |entry, details| {
         control::output(entry, details, &p.output, p.mode)
+    })
+    .await
+}
+
+/// `set_schedule`.
+pub async fn set_schedule(client: &Client, p: &SetScheduleParams) -> ToolResult {
+    apply(client, p.pool.as_deref(), p.dry_run, |entry, details| {
+        control::schedule(entry, details, &p.output, &p.slots)
     })
     .await
 }
@@ -674,6 +724,26 @@ mod tests {
                     }
                     Some(testing::ok(&json!([{"cmdID": 77}])))
                 }
+                "/php/SetPlages.php" => {
+                    assert_eq!(field("comMode").as_deref(), Some("1"));
+                    if apply {
+                        let plan: i64 = field("planIdx").unwrap().parse().unwrap();
+                        let hex = field("slots").unwrap();
+                        let bytes: Vec<u8> = (0..hex.len())
+                            .step_by(2)
+                            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+                            .collect();
+                        assert_eq!(bytes.len(), 12);
+                        use base64::Engine;
+                        let encoded = base64::engine::general_purpose::STANDARD.encode(bytes);
+                        for entry in api.details[0]["plans"].as_array_mut().unwrap() {
+                            if entry["index"] == plan {
+                                entry["plan64"] = encoded.clone().into();
+                            }
+                        }
+                    }
+                    Some(testing::ok(&json!([{"cmdID": 77}])))
+                }
                 "/php/WaitCommand.php" => {
                     assert_eq!(field("cmdID").as_deref(), Some("77"));
                     Some(testing::ok(&json!({"cmdID": 77, "status": status})))
@@ -701,6 +771,7 @@ mod tests {
                 "current": {
                     "outputs": {"light": "off", "filtration": "regulation",
                                 "heating": "regulation", "aux1": "schedule"},
+                    "schedules": {"light": ["20:00-22:00"], "filtration": ["09:00-12:00"]},
                     "water_setpoint_c": 27.0
                 },
                 "notes": ["'light' stays on until it is changed again: nothing switches it off by itself"]
@@ -791,6 +862,43 @@ mod tests {
             api.lock().unwrap().sent("SetParam"),
             ["poolID=4242&paramID=ConsigneEau&newValue=28.5&comMode=1"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_schedule_is_replaced_and_read_back() {
+        let (api, client) = fixture(true, |api| api.extra = Some(writes(9, true))).await;
+        let arguments = r#"{"output": "filtration", "slots": ["01:00-02:00", "09:00-12:00"]}"#;
+        let p: SetScheduleParams = serde_json::from_str(arguments).unwrap();
+        let out: Value = serde_json::from_str(&set_schedule(&client, &p).await.unwrap()).unwrap();
+        assert_eq!(out["dry_run"], true);
+        assert_eq!(
+            out["would_change"]["schedule"],
+            json!({"from": ["09:00-12:00"], "to": ["01:00-02:00", "09:00-12:00"]})
+        );
+        assert!(api.lock().unwrap().sent("SetPlages").is_empty());
+
+        let p = SetScheduleParams {
+            dry_run: false,
+            ..p
+        };
+        let out: Value = serde_json::from_str(&set_schedule(&client, &p).await.unwrap()).unwrap();
+        assert_eq!(
+            (&out["command"], &out["applied"]),
+            (&json!("done"), &json!(true))
+        );
+        assert_eq!(
+            out["after"]["schedules"]["filtration"],
+            json!(["01:00-02:00", "09:00-12:00"])
+        );
+        assert_eq!(out["after"]["schedules"]["light"], json!(["20:00-22:00"]));
+        assert_eq!(
+            api.lock().unwrap().sent("SetPlages"),
+            ["poolID=4242&planIdx=1&slots=f0000000f0ff000000000000&comMode=1"]
+        );
+        // Sent again as it now is: nothing leaves.
+        let out: Value = serde_json::from_str(&set_schedule(&client, &p).await.unwrap()).unwrap();
+        assert_eq!(out["notes"], json!([control::ALREADY_SET]));
+        assert_eq!(api.lock().unwrap().sent("SetPlages").len(), 1);
     }
 
     #[tokio::test]
@@ -906,6 +1014,7 @@ mod tests {
                 "get_history",
                 "get_status",
                 "set_output",
+                "set_schedule",
                 "set_water_setpoint"
             ]
         );

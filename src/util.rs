@@ -2,7 +2,10 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 
 pub fn now_unix() -> i64 {
     SystemTime::now()
@@ -213,6 +216,11 @@ pub fn b64url(bytes: &[u8]) -> String {
 
 pub fn b64url_decode(text: &str) -> Option<Vec<u8>> {
     URL_SAFE_NO_PAD.decode(text.trim_end_matches('=')).ok()
+}
+
+/// Standard base64 (RFC 4648 §4), as the API encodes binary fields.
+pub fn b64_decode(text: &str) -> Option<Vec<u8>> {
+    STANDARD.decode(text.trim()).ok()
 }
 
 /// The `exp` claim (Unix seconds) of a JWT, read without verifying anything: it only

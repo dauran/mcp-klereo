@@ -106,7 +106,7 @@ Fields: `poolID`, `lang` (`fr`…). ✅ 2026-12-09
   - `RegulModes` here is a bit field, not the object of `GetIndex`.
 - `probes`: as in `GetIndex`, plus `seuilMin`, `seuilMax`, `calib1`…`calib3`.
 - `outs`: `index`, `type`, `mode`, `status`, `realStatus`, `totalTime`, `offDelay`, `flags`, `map`, `cloneSrc`, `updateTime`, `recurMode`, `recurDate`.
-- `plans`: the time slots (`index`, `plan`, `plan64`, `updateTime`). Not decoded.
+- `plans`: the time slots (`index`, `plan`, `plan64`, `updateTime`). See [Time slots](#time-slots).
 - `HorsGel` (frost protection), `PumpMaxSpeed`, `FilterSwitch`, `HybrideMode`, `IORename` (the user's names for inputs and outputs; shape not seen, it was empty).
 - **Personal data**: `Address` (street, city, coordinates), `podSerial`, `register` (`pin`, installer id), `installDate`. Never passed on by this server.
 
@@ -156,6 +156,18 @@ Fields: `poolID`, `from`, `to` (Unix seconds), then the series: `probeID1`, `pro
 - On a pool in wintering mode, pH and redox probes, the filtration output and the cell's voltage and current all answered `null` over 24–48 h. Whether that is the season or the access level is open. 🔍
 - The web app's chart parameters include `PmpRunningSpeed`, `PmpFlow`, `PmpWatts`, `PmpRPM`, `Elec_GramDone`, `CellVoltage`, `CellIntensity`, `TempC`, `TempR`, `FanSpeed`. 📖
 
+## Time slots
+
+Each entry of `plans` is one daily schedule: `index` says whose, `plan64` holds it in base64 (`plan` is the same bytes as the characters of a string, which the web app only uses when there is no `plan64`). ✅ 2026-12-09
+
+`index` (`PLAN_*`): 0 light, 1 filtration, 2 hybrid disinfectant, 3 disinfectant, 4 flocculant, 5–13 aux 1–9, 16 heating forbidden, 17 filtration forbidden, 18 skimmer, 254 variable-speed pump, 255 automatic filtration (computed by the box). 📖 The web app maps an output to its plan through a table that was not read: only 0 and 1 are used here. Both were checked: the filtration's plan matched the hours the pump actually ran. ✅ 2026-12-09
+
+Format, 12 bytes: 96 slots of 15 minutes from midnight, slot `i` being bit `i % 8` (least significant first) of byte `i / 8`. 09:00–12:00 is `00 00 00 00 f0 ff 00 00 00 00 00 00`. ✅ 2026-12-09 (decoding)
+
+A variable-speed pump's plan is 36 bytes, three bits per slot (a speed). 📖 Not handled.
+
+`SetPlages.php` writes one plan: `poolID`, `planIdx`, `slots` (the 12 bytes as 24 lowercase hex digits), `comMode=1`. It answers a `cmdID` like the other writes. 📖
+
 ## Writing
 
 Three endpoints queue a command for the pool's box and answer `response: [{"cmdID": 77}]`: 📖
@@ -166,7 +178,7 @@ Three endpoints queue a command for the pool's box and answer `response: [{"cmdI
 | `SetParam.php` | `poolID`, `paramID` (a key of `params`), `newValue`, `comMode` |
 | `SetAutoOff.php` | `poolID`, `outIdx`, `offDelay` (minutes), `comMode` |
 
-Also in the web app, not used here: `SetPlages` (time slots), `SetSeuils`, `SetCalib`, `SetClock`, `SetAdvFct`, `SetClone`, `RenameIO`, `RenamePool`, `WaterFill`, `TraitHold`, `RazConso`.
+Also in the web app, not used here: `SetSeuils`, `SetCalib`, `SetClock`, `SetAdvFct`, `SetClone`, `RenameIO`, `RenamePool`, `WaterFill`, `TraitHold`, `RazConso`.
 
 ### `SetOut`: what the web app sends
 

@@ -5,9 +5,10 @@
 //! fields and values the web app sends for the same action, nothing more:
 //!
 //! - `SetOut.php`: `outIdx`, `newMode`, `newState`, `comMode=1`;
-//! - `SetParam.php`: `paramID`, `newValue`, `comMode=1`.
+//! - `SetParam.php`: `paramID`, `newValue`, `comMode=1`;
+//! - `SetPlages.php`: `planIdx`, `slots` (the plan's 12 bytes in hex), `comMode=1`.
 //!
-//! Both queue a command for the box and answer its `cmdID`; `WaitCommand.php` then says
+//! All three queue a command for the box and answer its `cmdID`; `WaitCommand.php` then says
 //! how it ended.
 //!
 //! The outputs that dose chemicals into the water (pH corrector, disinfectant,
@@ -19,7 +20,7 @@ use serde_json::{Map, Value, json};
 
 use crate::pool::{
     self, ACCESS_USER, MODE_MANUAL, MODE_REGULATION, MODE_SCHEDULE, OUT_FILTRATION, OUT_HEATING,
-    Output, Pool,
+    Output, Pool, Slots,
 };
 
 /// What an output can be asked to do.
@@ -86,6 +87,7 @@ fn offered(output: i64) -> &'static [OutputMode] {
 enum Change {
     Output { index: i64, mode: OutputMode },
     WaterSetpoint(f64),
+    Schedule { plan: i64, slots: Slots },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,6 +130,14 @@ impl Plan {
                     ("comMode", "1".to_owned()),
                 ],
             )),
+            Change::Schedule { plan, slots } => Some((
+                "SetPlages",
+                vec![
+                    ("planIdx", plan.to_string()),
+                    ("slots", hex(slots)),
+                    ("comMode", "1".to_owned()),
+                ],
+            )),
         }
     }
 
@@ -142,8 +152,122 @@ impl Plan {
             Some(Change::WaterSetpoint(target)) => {
                 pool::water_setpoint(details).is_some_and(|now| (now - target).abs() < 0.01)
             }
+            Some(Change::Schedule { plan, slots }) => {
+                pool::slots(details, *plan).is_some_and(|now| now == *slots)
+            }
         }
     }
+}
+
+/// A plan as `SetPlages` takes it: its 12 bytes in lowercase hex, slot `i` being bit
+/// `i % 8` of byte `i / 8`.
+fn hex(slots: &Slots) -> String {
+    slots
+        .chunks(8)
+        .map(|byte| {
+            let value = byte
+                .iter()
+                .enumerate()
+                .fold(0u8, |acc, (bit, on)| acc | (u8::from(*on) << bit));
+            format!("{value:02x}")
+        })
+        .collect()
+}
+
+/// `"HH:MM-HH:MM"` on quarters of an hour, the end after the start and at most `24:00`:
+/// the slots it covers.
+fn parse_range(text: &str) -> Result<std::ops::Range<usize>, String> {
+    let bad = || {
+        format!("'{text}': expected \"HH:MM-HH:MM\" on quarters of an hour, e.g. \"01:00-02:30\"")
+    };
+    let slot = |time: &str| -> Option<usize> {
+        let (hours, minutes) = time.trim().split_once(':')?;
+        let (hours, minutes): (usize, usize) = (hours.parse().ok()?, minutes.parse().ok()?);
+        (minutes % 15 == 0 && minutes < 60 && hours * 4 + minutes / 15 <= 96)
+            .then_some(hours * 4 + minutes / 15)
+    };
+    let (from, to) = text.split_once('-').ok_or_else(bad)?;
+    let (from, to) = (slot(from).ok_or_else(bad)?, slot(to).ok_or_else(bad)?);
+    if to <= from {
+        return Err(format!("'{text}': the end must be after the start"));
+    }
+    Ok(from..to)
+}
+
+/// Plan a new daily schedule for the output called `name`: `ranges` replaces every time
+/// slot it has.
+pub fn schedule(
+    entry: &Value,
+    details: &Value,
+    name: &str,
+    ranges: &[String],
+) -> Result<Plan, String> {
+    may_write(entry)?;
+    let outputs = pool::outputs(details);
+    let wanted = name.trim().to_ascii_lowercase();
+    let output = outputs
+        .iter()
+        .find(|o| o.name == wanted)
+        .ok_or_else(|| format!("no output '{}' on this pool", name.trim()))?;
+    let plan = pool::plan_of(output.index).ok_or_else(|| {
+        format!(
+            "'{}': this server only sets the time slots of the light and of the filtration",
+            output.name
+        )
+    })?;
+    if output.index == OUT_FILTRATION && pool::variable_speed_pump(details) {
+        return Err(
+            "this pool has a variable-speed pump: its time slots carry a speed, which this \
+             server does not write"
+                .to_owned(),
+        );
+    }
+    let current = pool::slots(details, plan)
+        .ok_or_else(|| format!("'{}' has no time slots this server can read", output.name))?;
+
+    let mut slots = [false; 96];
+    for text in ranges {
+        for slot in parse_range(text)? {
+            slots[slot] = true;
+        }
+    }
+    let mut notes = Vec::new();
+    if slots == current {
+        notes.push(ALREADY_SET.to_owned());
+        return Ok(Plan {
+            changes: Value::Null,
+            notes,
+            change: None,
+        });
+    }
+    if output.mode != MODE_SCHEDULE {
+        notes.push(format!(
+            "'{}' is on {}, not on schedule: the time slots only act once it is (set_output)",
+            output.name,
+            output.mode_name()
+        ));
+    }
+    if !slots.contains(&true) {
+        notes.push(format!(
+            "no time slot left: on schedule, '{}' would never run",
+            output.name
+        ));
+    }
+    if output.index == OUT_FILTRATION {
+        let hours = slots.iter().filter(|s| **s).count() as f64 / 4.0;
+        notes.push(format!(
+            "the filtration would run {hours} h a day on schedule; water treatment and \
+             heating only work while it runs"
+        ));
+    }
+    Ok(Plan {
+        changes: json!({
+            "output": output.name,
+            "schedule": {"from": pool::ranges(&current), "to": pool::ranges(&slots)}
+        }),
+        notes,
+        change: Some(Change::Schedule { plan, slots }),
+    })
 }
 
 fn may_write(entry: &Value) -> Result<(), String> {
@@ -308,8 +432,20 @@ pub fn snapshot(entry: &Value, details: &Value) -> Value {
         .filter(|o| !pool::doses_chemicals(o.index))
         .map(|o| (o.name.to_owned(), o.mode_name().into()))
         .collect();
+    let schedules: Map<String, Value> = pool::outputs(details)
+        .iter()
+        .filter_map(|o| {
+            Some((
+                o.name.to_owned(),
+                pool::ranges(&pool::schedule(details, o.index)?).into(),
+            ))
+        })
+        .collect();
     let mut out = Map::new();
     out.insert("outputs".into(), outputs.into());
+    if !schedules.is_empty() {
+        out.insert("schedules".into(), schedules.into());
+    }
     if pool::water_setpoint_range(entry, details).is_some() {
         out.insert(
             "water_setpoint_c".into(),
@@ -593,9 +729,110 @@ mod tests {
             json!({
                 "outputs": {"light": "off", "filtration": "regulation", "heating": "regulation",
                             "aux1": "schedule"},
+                "schedules": {"light": ["20:00-22:00"], "filtration": ["09:00-12:00"]},
                 "water_setpoint_c": 27.0
             })
         );
+    }
+
+    fn ranges(list: &[&str]) -> Vec<String> {
+        list.iter().map(|r| (*r).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_schedule_goes_out_as_the_plan_in_hex() {
+        let (entry, details) = pool();
+        // The fixture's slots (09:00-12:00) plus one hour at 01:00.
+        let plan = schedule(
+            &entry,
+            &details,
+            "filtration",
+            &ranges(&["01:00-02:00", "09:00-12:00"]),
+        )
+        .unwrap();
+        assert_eq!(
+            fields(&plan),
+            (
+                "SetPlages",
+                "planIdx=1&slots=f0000000f0ff000000000000&comMode=1".to_owned()
+            )
+        );
+        assert_eq!(
+            plan.changes,
+            json!({"output": "filtration", "schedule": {
+                "from": ["09:00-12:00"], "to": ["01:00-02:00", "09:00-12:00"]}})
+        );
+        // The fixture's filtration is on regulation: said, with the daily total.
+        assert!(plan.notes[0].contains("not on schedule"));
+        assert!(plan.notes[1].contains("4 h a day"));
+        // Overlapping and unordered ranges merge; the light is plan 0.
+        let plan = schedule(
+            &entry,
+            &details,
+            "Light",
+            &ranges(&["22:00-24:00", "21:30-22:15"]),
+        )
+        .unwrap();
+        assert_eq!(
+            fields(&plan).1,
+            "planIdx=0&slots=00000000000000000000c0ff&comMode=1"
+        );
+    }
+
+    #[test]
+    fn a_schedule_is_checked_before_it_leaves() {
+        let (entry, mut details) = pool();
+        // Same slots, written differently: nothing to send.
+        let plan = schedule(
+            &entry,
+            &details,
+            "filtration",
+            &ranges(&["09:00-10:00", "10:00-12:00"]),
+        )
+        .unwrap();
+        assert!(plan.is_noop());
+        for bad in [
+            "9h-12h",
+            "09:10-12:00",
+            "12:00-09:00",
+            "09:00-09:00",
+            "23:00-24:15",
+            "09:00",
+            "25:00-26:00",
+        ] {
+            let err = schedule(&entry, &details, "filtration", &ranges(&[bad])).unwrap_err();
+            assert!(err.contains(bad), "{err}");
+        }
+        for (name, needle) in [
+            ("heating", "only sets"),
+            ("aux1", "only sets"),
+            ("disinfectant", "only sets"),
+            ("spa", "no output"),
+        ] {
+            let err = schedule(&entry, &details, name, &ranges(&["01:00-02:00"])).unwrap_err();
+            assert!(err.contains(needle), "{err}");
+        }
+        // An empty schedule is allowed, and flagged.
+        let plan = schedule(&entry, &details, "light", &[]).unwrap();
+        assert_eq!(
+            fields(&plan).1,
+            "planIdx=0&slots=000000000000000000000000&comMode=1"
+        );
+        assert!(plan.notes.iter().any(|n| n.contains("never run")));
+        // A variable-speed pump's plan is another format.
+        details["PumpMaxSpeed"] = json!(3);
+        let err = schedule(&entry, &details, "filtration", &ranges(&["01:00-02:00"])).unwrap_err();
+        assert!(err.contains("variable-speed"), "{err}");
+    }
+
+    #[test]
+    fn a_schedule_is_applied_when_the_plan_reads_back() {
+        let (entry, mut details) = pool();
+        let plan = schedule(&entry, &details, "filtration", &ranges(&["01:00-02:00"])).unwrap();
+        assert!(!plan.applied(&details));
+        // 01:00-02:00 is the high half of the first byte.
+        details["plans"][1]["plan64"] = json!("8AAAAAAAAAAAAAAA");
+        assert!(plan.applied(&details));
     }
 
     #[test]

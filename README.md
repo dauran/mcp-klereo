@@ -20,6 +20,7 @@ Control tools, **off by default** (see [Control](#control)):
 | Tool | What it does |
 |---|---|
 | `set_output` | Set the filtration, the heating, the light or an auxiliary to `off`, `on`, `schedule` or `regulation` |
+| `set_schedule` | Replace the daily time slots of the filtration or of the light (quarters of an hour) |
 | `set_water_setpoint` | Change the water temperature the heating aims at |
 
 Outputs are compact JSON without internal ids. Example:
@@ -137,7 +138,7 @@ KLEREO_ALLOW_WRITE=1 mcp-klereo --tool set_output '{"output": "light", "mode": "
 # {"dry_run":false,"pool":"Pool","changed":{…},"command":"done","applied":true,"before":{…},"after":{…},"notes":[…]}
 ```
 
-Time slots and timers are set in Klereo Connect: this server does not read or change them.
+Time slots are read and written for the filtration (single-speed pump) and the light only; the other outputs' slots and all timers are set in Klereo Connect.
 
 ## Reverse-engineering helper
 
@@ -187,7 +188,8 @@ The tests run the sign-in, the session handling and every tool against an in-pro
 - [x] Tell the pool's readings from the plumbing's in the history.
 - [ ] Confirm a write on a real pool (the light first).
 - [ ] History of pH, redox and of the outputs once a pool is out of wintering.
-- [ ] Alerts in clear, time slots.
+- [x] Time slots of the filtration and of the light.
+- [ ] Alerts in clear; time slots of the auxiliaries and of a variable-speed pump.
 - [ ] CI and release workflows.
 
 ## Credits
