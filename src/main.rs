@@ -140,7 +140,8 @@ async fn login(mut cfg: Config) -> CliResult {
     let info = client.sign_in(&Credentials::new(&login, &password)).await?;
     eprintln!(
         "ok: Klereo Connect accepted the sign-in (session valid for {} days)",
-        info.expires_in / 86_400
+        // A fresh token has a few seconds less than a whole week: round, do not truncate.
+        (info.expires_in + 43_200) / 86_400
     );
     eprintln!(
         "ok: stored in the keychain (service '{service}'); the server signs in again by itself"
