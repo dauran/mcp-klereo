@@ -4,7 +4,7 @@ A small, local [MCP](https://modelcontextprotocol.io) server for **Klereo Connec
 
 It gives an AI assistant the pool's readings (water and air temperature, pH, redox or chlorine, filter pressure), what the equipment is doing, a week of history, and, if you enable it, control of the filtration, heating, light and auxiliaries.
 
-> 🚧 **Work in progress.** The server signs in and reads the status and the history of a real pool. Of its control tools, setting time slots is confirmed on a real pool; switching an output and changing the water set point are not yet.
+> 🚧 **Work in progress.** The server signs in and reads the status and the history of a real pool. Of its control tools, setting time slots and switching an output on and off are confirmed on a real pool; putting an output on schedule or regulation and changing the water set point are not yet.
 
 > ⚠️ The Klereo Connect API is **undocumented**. What is known about it comes from the web app's code and from other open-source clients, and is recorded in [`docs/klereo-api.md`](docs/klereo-api.md), where each item is marked as verified or not. It may break when Klereo changes its backend.
 
@@ -187,7 +187,8 @@ The tests run the sign-in, the session handling and every tool against an in-pro
 - [x] Confirm the server's sign-in on a real account and record it in the API notes.
 - [x] Tell the pool's readings from the plumbing's in the history.
 - [x] Confirm a write on a real pool (the filtration's time slots).
-- [ ] Confirm `set_output` and `set_water_setpoint` on a real pool.
+- [x] Confirm `set_output` on and off on a real pool (the light).
+- [ ] Confirm the `schedule` and `regulation` modes of `set_output`, and `set_water_setpoint`.
 - [ ] History of pH, redox and of the outputs once a pool is out of wintering.
 - [x] Time slots of the filtration and of the light.
 - [ ] Alerts in clear; time slots of the auxiliaries and of a variable-speed pump.

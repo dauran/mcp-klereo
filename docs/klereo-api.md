@@ -205,7 +205,12 @@ The list for the light and the other auxiliaries was not read in full: off and o
 
 Other clients describe `newMode` on the heating output of a Klereo heat pump as 0 off, 1 auto, 2 cooling, 3 heating, and `newState` as 0 off, 1 on, 2 auto. 🔍 This server follows the web app's code instead, and only offers off and regulation for heating.
 
-`SetOut` and `SetParam` have not been sent to a real pool by this server yet. 🔍 `SetPlages` has (see [Time slots](#time-slots)).
+Sent to a real pool by this server:
+
+- `SetOut`, manual on then manual off on the light (`newMode=0`, `newState=1` then `0`): both commands ended `done` and the output read back in the mode asked for. ✅ 2026-12-09
+- `SetPlages`: see [Time slots](#time-slots). ✅ 2026-12-09
+
+Not yet: `SetOut` with time slots (`newState=2`) or regulation (`newState=15` or `1`), and `SetParam`. 🔍
 
 ### `WaitCommand.php`: how a command ended
 
