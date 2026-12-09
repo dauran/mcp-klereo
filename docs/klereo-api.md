@@ -166,7 +166,7 @@ Format, 12 bytes: 96 slots of 15 minutes from midnight, slot `i` being bit `i % 
 
 A variable-speed pump's plan is 36 bytes, three bits per slot (a speed). 📖 Not handled.
 
-`SetPlages.php` writes one plan: `poolID`, `planIdx`, `slots` (the 12 bytes as 24 lowercase hex digits), `comMode=1`. It answers a `cmdID` like the other writes. 📖
+`SetPlages.php` writes one plan: `poolID`, `planIdx`, `slots` (the 12 bytes as 24 lowercase hex digits), `comMode=1`. It answers a `cmdID` like the other writes. ✅ 2026-12-09: a quarter of an hour was added to the filtration's plan and removed again; both commands ended `done` and the plan read back as sent.
 
 ## Writing
 
@@ -205,11 +205,13 @@ The list for the light and the other auxiliaries was not read in full: off and o
 
 Other clients describe `newMode` on the heating output of a Klereo heat pump as 0 off, 1 auto, 2 cooling, 3 heating, and `newState` as 0 off, 1 on, 2 auto. 🔍 This server follows the web app's code instead, and only offers off and regulation for heating.
 
-No write has been sent to a real pool by this server yet. 🔍
+`SetOut` and `SetParam` have not been sent to a real pool by this server yet. 🔍 `SetPlages` has (see [Time slots](#time-slots)).
 
 ### `WaitCommand.php`: how a command ended
 
 Field: `cmdID`. The request is held until the box answers (the web app waits 30 s). `response` is one object with a `status`: 📖
+
+With a bearer token alone, it answered `done` (9) for two commands in a row, and `GetPoolDetails` showed the change on the first read-back, a second later. ✅ 2026-12-09
 
 | Status | Meaning |
 |---|---|

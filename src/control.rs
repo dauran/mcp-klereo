@@ -256,8 +256,8 @@ pub fn schedule(
     if output.index == OUT_FILTRATION {
         let hours = slots.iter().filter(|s| **s).count() as f64 / 4.0;
         notes.push(format!(
-            "the filtration would run {hours} h a day on schedule; water treatment and \
-             heating only work while it runs"
+            "with these slots the filtration runs {hours} h a day on schedule; water \
+             treatment and heating only work while it runs"
         ));
     }
     Ok(Plan {
@@ -764,7 +764,7 @@ mod tests {
         );
         // The fixture's filtration is on regulation: said, with the daily total.
         assert!(plan.notes[0].contains("not on schedule"));
-        assert!(plan.notes[1].contains("4 h a day"));
+        assert!(plan.notes[1].contains("runs 4 h a day"));
         // Overlapping and unordered ranges merge; the light is plan 0.
         let plan = schedule(
             &entry,
