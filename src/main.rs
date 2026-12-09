@@ -1,24 +1,15 @@
 //! mcp-klereo: a small local MCP server (stdio) for Klereo Connect.
 
-mod client;
-mod config;
-mod control;
-mod history;
-#[cfg(test)]
-mod mock;
-mod pool;
-mod server;
-mod session;
-mod util;
-
 use std::io::{self, BufRead, IsTerminal, Write};
 
 use rmcp::{ServiceExt, transport::stdio};
 
-use crate::{
+use mcp_klereo::{
     client::{Client, Origin},
     config::Config,
+    pool, server,
     server::KlereoServer,
+    session,
     session::Credentials,
 };
 
@@ -230,7 +221,7 @@ async fn call(client: &Client, args: &[String]) -> CliResult {
         let index = server::index(client).await?;
         let pools = pool::pools(&index);
         for value in &mut values {
-            *value = fill_pool(value, &pools)?;
+            *value = pool::fill_pool(value, &pools)?;
         }
     }
     let mut fields = Vec::new();
@@ -250,32 +241,6 @@ fn readable(endpoint: &str) -> bool {
     endpoint.starts_with("Get")
         && endpoint != "GetJWT"
         && endpoint.chars().all(|c| c.is_ascii_alphanumeric())
-}
-
-/// Replace every `{pool}` / `{pool:Name}` of `text` with the pool's id.
-fn fill_pool(text: &str, pools: &[pool::Pool<'_>]) -> Result<String, String> {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("{pool") {
-        let end = start
-            + rest[start..]
-                .find('}')
-                .ok_or_else(|| format!("'{text}': unclosed {{pool…}}"))?;
-        let name = match &rest[start + "{pool".len()..end] {
-            "" => None,
-            named => Some(
-                named
-                    .strip_prefix(':')
-                    .ok_or_else(|| format!("'{text}': expected {{pool}} or {{pool:Name}}"))?,
-            ),
-        };
-        let pool = pool::pick(pools, name)?;
-        out.push_str(&rest[..start]);
-        out.push_str(&pool.id().ok_or("this pool has no id in GetIndex")?);
-        rest = &rest[end + 1..];
-    }
-    out.push_str(rest);
-    Ok(out)
 }
 
 /// Ask one line on the terminal (prompt on stderr, echo off for a secret). When stdin is
@@ -343,30 +308,5 @@ mod tests {
         ] {
             assert!(!readable(no), "{no}");
         }
-    }
-
-    #[test]
-    fn fills_pool_placeholders() {
-        let mut index = pool::fixtures::index();
-        let pools = pool::pools(&index);
-        assert_eq!(fill_pool("poolID={pool}", &pools).unwrap(), "poolID=4242");
-        assert_eq!(
-            fill_pool("poolID={pool:pool}", &pools).unwrap(),
-            "poolID=4242"
-        );
-        assert_eq!(fill_pool("lang=fr", &pools).unwrap(), "lang=fr");
-        assert!(
-            fill_pool("{pool:Spa}", &pools)
-                .unwrap_err()
-                .contains("'Spa'")
-        );
-        assert!(fill_pool("{poolX}", &pools).is_err());
-        assert!(fill_pool("{pool", &pools).is_err());
-        // Several pools: `{pool}` alone is ambiguous.
-        let spa = serde_json::json!({"idSystem": 4343, "poolNickname": "Spa"});
-        index.as_array_mut().unwrap().push(spa);
-        let pools = pool::pools(&index);
-        assert!(fill_pool("{pool}", &pools).unwrap_err().contains("several"));
-        assert_eq!(fill_pool("{pool:Spa}", &pools).unwrap(), "4343");
     }
 }

@@ -154,6 +154,22 @@ mcp-klereo --call GetHisto 'poolID={pool:Pool}' from=1796700000 to=1796786400 pr
 
 The output is the API's own, with your ids, address and serial numbers: keep it out of bug reports and commits. `--call` only reaches `Get…` endpoints: it never writes.
 
+## Use it as a library
+
+The crate is also a library (`mcp_klereo`): the same client and tools, without the stdio transport. A host such as an app brings its own secret store (the `SecretStore` trait: read, write and delete a named value) in place of the macOS login keychain, and runs the tools by name:
+
+```rust
+use mcp_klereo::{client::Client, config::Config, server, session::{Credentials, Store}};
+
+let client = Client::with_store(Config::default(), Store::host(my_keychain))?;
+// Once, from the host's sign-in form: checks the account and stores it.
+client.sign_in(&Credentials::new(account_name, password)).await?;
+// Then, in any later process:
+let json = server::run(&client, "get_status", "{}").await?;
+```
+
+The store receives the same two items as the keychain (the account with the SHA-1 of the password, and the session token), in the same form. Nothing is read from the environment and `/usr/bin/security` is never run on that path. The control tools answer only with `allow_write: true` in the `Config`, and keep their `dry_run` default.
+
 ## Environment
 
 All optional.

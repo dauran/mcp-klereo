@@ -15,4 +15,5 @@ Local stdio MCP server (Rust, rmcp) for the undocumented Klereo Connect API (poo
 - Only the SHA-1 of the password is stored (it is what the sign-in takes). It still signs in: treat it as a password. Never log or return it, the account name or the token; reqwest errors go through `without_url()`.
 - Times are Unix seconds on the wire and the machine's local time in tool outputs (no tz database), assumed to be the pool's.
 - A new tool goes in `server.rs` (router and `run`), in `mcpb/manifest.json` and in the README table.
+- The crate is a library (`lib.rs`) and a binary: `main.rs` only holds the CLI and the stdio transport. The library never reads the environment on its own (`Config::from_env` is the binary's) and takes a host's `session::SecretStore` in place of the keychain.
 - Before committing: `cargo fmt`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
