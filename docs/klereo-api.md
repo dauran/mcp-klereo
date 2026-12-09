@@ -36,9 +36,9 @@ Every example uses made-up values.
 | `app` | `Web` or `App` for Klereo's own clients, `api` for the others |
 | `remember` | web app only: the "remember me" checkbox |
 
-📖 for the web app's fields; this server sends `version=100-MCP`, `app=api`. 🔍 until a first `--login` is recorded here.
+📖 for the web app's fields. This server sends `version=100-MCP` and `app=api` with the account name: accepted. ✅ 2026-12-09
 
-- The web app takes the token from the **`Authorization` response header** (`Bearer …`). 📖 Other clients read a `jwt` field in the body. 🔍 This server accepts either.
+- The web app takes the token from the **`Authorization` response header** (`Bearer …`). 📖 Other clients read a `jwt` field in the body. 🔍 This server accepts either, and got one ✅ 2026-12-09 (which of the two was not recorded).
 - The token is a JWT with the claims `iss`, `sub`, `dac`, `hac`, `ver`, `iat`, `exp`; `exp - iat` is 604 800 s (7 days). ✅ 2026-12-09
 - Other clients report that signing in with the **e-mail address** succeeds but then lists no pool: use the account name. 🔍
 
@@ -120,6 +120,10 @@ Placeholders instead of a value: `-1000` not available ✅, `-2000` off, `-3000`
 
 `filteredValue` is what the regulation uses, `directValue` the raw reading. This server reports the filtered one and falls back on the direct one. What exactly the filter does (other clients say: valid only while the filtration runs) is 🔍.
 
+Each probe has its own `filteredTime`: on a real pool they differed by a few minutes from one probe to the next, and were much older than `infosTime`. ✅ 2026-12-09
+
+A water probe sits in the plumbing, not in the pool: in the history of a pool whose filtration runs a few hours a day, the water temperature steps up by several degrees when the pump starts and drifts back towards the technical room's temperature once it stops. ✅ 2026-12-09. Only the readings taken while the filtration runs are the pool's.
+
 ### Outputs
 
 `index` (`SCHED_*`): 0 light, 1 filtration, 2 pH corrector, 3 disinfectant, 4 heating, 5–7 aux 1–3, 8 flocculant, 9 aux 4, 10–14 aux 5–9, 15 hybrid disinfectant. 📖
@@ -143,8 +147,9 @@ Fields: `poolID`, `from`, `to` (Unix seconds), then the series: `probeID1`, `pro
 ```
 
 - Probes are keyed `_P<index>`, outputs `_O<index>`, parameters by their name. ✅ 2026-12-09
-- `D` is Unix seconds, `V` the value. `K` is 0 or 1: meaning unknown (the filtration running, or the value being the filtered one?). 🔍
+- `D` is Unix seconds, `V` the value. `K` is 0 or 1: meaning unknown. Best guess: 1 when the point was taken with the filtration running, which would tell the pool's readings from the plumbing's. 🔍
 - Points are irregular: 64 in 24 h, 386 in 7 days for a water probe. ✅ 2026-12-09
+- A container-level probe and a filter-pressure probe that both report a current value answered `null` over 48 h. ✅ 2026-12-09
 - A parameter only has a point when it was written. ✅ 2026-12-09
 - **Depth, with an access of 10: the last 7 days.** A window reaching further back, or lying entirely before, answers `null`: 8, 10, 14, 30, 90, 365 days back from now all did, as did single days 7 to 180 days old. ✅ 2026-12-09. The web app steps its charts by 1, 7 and 30 days, so higher access levels probably see more. 🔍
 - On a pool in wintering mode, pH and redox probes, the filtration output and the cell's voltage and current all answered `null` over 24–48 h. Whether that is the season or the access level is open. 🔍

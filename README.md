@@ -4,7 +4,7 @@ A small, local [MCP](https://modelcontextprotocol.io) server for **Klereo Connec
 
 It gives an AI assistant the pool's readings (water and air temperature, pH, redox or chlorine, filter pressure), what the equipment is doing, a week of history, and, if you enable it, control of the filtration, heating, light and auxiliaries.
 
-> 🚧 **Work in progress.** Reading the pool list, a pool's details and its history has been checked against a real account from a browser session. The server's own sign-in and its control tools have not run against a real pool yet.
+> 🚧 **Work in progress.** The server signs in and reads the status and the history of a real pool. Its control tools have not been confirmed against a real pool yet.
 
 > ⚠️ The Klereo Connect API is **undocumented**. What is known about it comes from the web app's code and from other open-source clients, and is recorded in [`docs/klereo-api.md`](docs/klereo-api.md), where each item is marked as verified or not. It may break when Klereo changes its backend.
 
@@ -38,7 +38,7 @@ Outputs are compact JSON without internal ids. Example:
 
 - Klereo's servers refresh a pool's data about **every 10 minutes**. Asking more often returns the same values; `data_age_min` says how old they are.
 - **History is 7 days deep**, not more. To keep a season of water temperatures, something has to read it at least once a week and keep it elsewhere; this server does not.
-- pH and redox readings only reflect the pool while the filtration runs.
+- The probes sit in the plumbing: pH, redox and even the **water temperature** only reflect the pool while the filtration runs. In the history, the water temperature drifts towards the technical room's once the pump stops. `get_status` reports the value the regulation keeps, taken while filtering.
 - The address, coordinates, serial number and PIN that Klereo Connect returns with a pool never leave the server.
 
 ## Why it's light
@@ -183,7 +183,8 @@ The tests run the sign-in, the session handling and every tool against an in-pro
 - [x] Read tools: status and 7-day history.
 - [x] Control of the outputs and of the water set point behind `KLEREO_ALLOW_WRITE`, with `dry_run` by default, the command followed and a read-back.
 - [x] Claude Desktop extension (`.mcpb`).
-- [ ] Confirm the server's sign-in on a real account and record it in the API notes.
+- [x] Confirm the server's sign-in on a real account and record it in the API notes.
+- [ ] Tell the pool's readings from the plumbing's in the history (the `K` flag of a point, or the filtration's run times).
 - [ ] Confirm a write on a real pool (the light first).
 - [ ] History of pH, redox and of the outputs once a pool is out of wintering.
 - [ ] Alerts in clear, time slots.
